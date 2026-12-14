@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Backport Tracker
 // @namespace    http://tampermonkey.net/
-// @version      3.3
+// @version      3.4
 // @description  Track backport PR status; detect label/PR gaps; copy unmerged
 // @author       Stella
 // @match        https://github.com/*/*/pull/*
@@ -302,6 +302,31 @@ GM_registerMenuCommand('Set GitHub PAT for CI restart', () => {
         return hasBackportToken(identity?.title)
             || hasBackportToken(identity?.headBranch)
             || isBackportBaseBranch(identity?.baseBranch);
+    }
+
+    // The backport bot opens each PR with "Automated backport to `<target>`
+    // from #<origin>." Read that origin so a PR that merely cross-references
+    // this one (e.g. because its source PR is mentioned in this PR's body) is
+    // not mistaken for one of its backports.
+    function findBackportOriginInDoc(rootDoc) {
+        const body = rootDoc.querySelector(FIRST_COMMENT_SEL);
+        if (!body) return null;
+        const text = body.textContent;
+        const m = text.match(/\bbackport\b[\s\S]{0,300}?\bfrom\s+#(\d+)\b/i)
+            || text.match(/\bbackport(?:ed)?\s+(?:of|for)\s+#(\d+)\b/i);
+        return m ? m[1] : null;
+    }
+
+    // A backport belongs to this PR when the bot created it from this PR:
+    // its head branch is "backport-<number>-to-<target>", or its description
+    // names the origin. When neither signal is available, keep the previous
+    // behaviour rather than hiding a legitimate backport on an unfamiliar
+    // page layout.
+    function isBackportOfPr(info, prNumber) {
+        const headMatch = (info.headBranch || '').match(/^backport-(\d+)-to-/i);
+        if (headMatch) return headMatch[1] === String(prNumber);
+        if (info.backportOrigin) return info.backportOrigin === String(prNumber);
+        return true;
     }
 
     function getOpenPrStatusLabel(ciStatus) {
@@ -637,6 +662,7 @@ GM_registerMenuCommand('Set GitHub PAT for CI restart', () => {
             headBranch,
             approvers: findApproversInDoc(doc),
             requiredApprovals: findRequiredApprovalsInDoc(doc),
+            backportOrigin: findBackportOriginInDoc(doc),
             isBackportPr: isBackportPrCandidate({ title, baseBranch, headBranch }),
         };
 
@@ -1419,6 +1445,7 @@ GM_registerMenuCommand('Set GitHub PAT for CI restart', () => {
 
             const info   = await getPrStatus(parsed.repo, parsed.prNumber);
             if (!info.isBackportPr) return;
+            if (!isBackportOfPr(info, prNumber)) return;
             const branch = candidate.branch || info.baseBranch;
 
             if (!branch) return; // can't determine branch — skip
@@ -1445,6 +1472,7 @@ GM_registerMenuCommand('Set GitHub PAT for CI restart', () => {
             if (!parsed) return;
             const info   = await getPrStatus(parsed.repo, parsed.prNumber);
             if (!info.isBackportPr) return;
+            if (!isBackportOfPr(info, prNumber)) return;
             const branch = candidate.branch || info.baseBranch;
             if (!branch) return;
 
